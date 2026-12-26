@@ -10,6 +10,10 @@ machine=$(uname -m)
 programs=(oriel-desktop oriel-nm-host)
 rm -rf dist target/package
 mkdir -p dist target/package
+case "$(uname -s)" in
+  # The Perl of Git Bash has too little to build OpenSSL.
+  MINGW* | MSYS*) export OPENSSL_SRC_PERL="${OPENSSL_SRC_PERL:-C:/Strawberry/perl/bin/perl.exe}" ;;
+esac
 cargo build --release --locked -p oriel-app -p oriel-nm-host
 
 linux() {
