@@ -12,7 +12,7 @@ publish.workspace = true
 name = "oriel_app"
 
 [[bin]]
-name = "oriel"
+name = "oriel-desktop"
 path = "src/main.rs"
 
 [dependencies]
@@ -20,6 +20,9 @@ oriel-platform.workspace = true
 oriel-services.workspace = true
 oriel-ui.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true
 
 [dev-dependencies]
 base64.workspace = true

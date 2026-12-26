@@ -70,8 +70,8 @@ struct Custom {
     is_shown: bool,
 }
 
-/// Makes passwords while the form is open. The field always has what it shows, so that saving never
-/// stores another one.
+/// Makes passwords while the form is open. A field that was empty has what it shows. A password that
+/// is already there stays until the user takes the new one.
 struct Generator {
     /// What was in the field before.
     before: Secret,
@@ -98,6 +98,10 @@ impl Generator {
         };
         this.again();
         this
+    }
+
+    fn is_live(&self) -> bool {
+        self.before.is_empty()
     }
 
     fn again(&mut self) {
@@ -136,6 +140,10 @@ pub struct ItemForm {
     /// What the user has chosen, if anything.
     folder: Option<Option<String>>,
     reprompt: Option<bool>,
+    is_favorite: bool,
+    tags: Vec<String>,
+    /// A tag that is being typed. Saving adds it too.
+    new_tag: Entity<InputState>,
     generator: Option<Generator>,
     name_error: bool,
     key_error: bool,
@@ -192,6 +200,7 @@ impl ItemForm {
         let fields = draft.item.fields.clone();
         let customs = fields.into_iter().map(|it| custom(it, window, cx));
         let customs = customs.collect();
+        let new_tag = tag_input(window, cx);
         let (name, notes) = (draft.item.name.clone(), draft.text("notes"));
         let this = Self {
             services,
@@ -201,6 +210,9 @@ impl ItemForm {
             sites,
             customs,
             notes: lines(&notes, window, cx),
+            is_favorite: draft.item.favorite,
+            tags: draft.item.tags.clone(),
+            new_tag,
             draft,
             folder: None,
             reprompt: None,
@@ -244,6 +256,9 @@ impl ItemForm {
         if let Some(is_protected) = self.reprompt {
             draft.item.reprompt = is_protected;
         }
+        draft.item.favorite = self.is_favorite;
+        draft.item.tags.clone_from(&self.tags);
+        draft.item.tags.extend(self.typed_tag(cx));
         if let ItemData::Login(login) = &mut draft.item.data {
             let sites = self.sites.iter().map(|it| LoginUri {
                 uri: it.state.read(cx).value().trim().to_owned(),
@@ -419,8 +434,20 @@ impl ItemForm {
         if let Some(it) = &mut self.generator {
             change(it);
             it.again();
-            let value = it.value.clone();
-            self.fill_password(&value, window, cx);
+            if it.is_live() {
+                let value = it.value.clone();
+                self.fill_password(&value, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Closes the generator, with its password in the field.
+    pub fn use_generated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(it) = self.generator.take()
+            && !it.is_live()
+        {
+            self.fill_password(&it.value, window, cx);
         }
         cx.notify();
     }
@@ -432,7 +459,7 @@ impl ItemForm {
         };
         let now = Secret::new(field.read(cx).value().to_string());
         if let Some(it) = self.generator.take() {
-            if now.as_str() == it.value.as_str() {
+            if it.is_live() && now.as_str() == it.value.as_str() {
                 self.fill_password(&it.before, window, cx);
             }
         } else {
@@ -522,27 +549,30 @@ impl ItemForm {
                 IconButton::new("again", "state.syncing", t(Text::GeneratorAgain))
                     .on_click(cx.listener(|this, _, window, cx| this.generate(|_| {}, window, cx))),
             );
-        let panel = div()
-            .id("generator")
-            .role(Role::Group)
-            .aria_label(t(Text::GeneratorTitle))
-            .flex()
-            .flex_col()
-            .gap(u(space::X4))
-            .p(u(space::X4))
-            .rounded(u(radius::LG))
-            .bg(it.surface_subtle)
-            .child(value)
-            .child(style)
-            .children(options)
-            .child(div().flex().child(
-                Button::new("use", t(Text::GeneratorUse), ButtonKind::Secondary).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.generator = None;
-                        cx.notify();
-                    }),
-                ),
-            ));
+        let label = if made.is_live() {
+            Text::GeneratorDone
+        } else {
+            Text::GeneratorUse
+        };
+        let panel =
+            div()
+                .id("generator")
+                .role(Role::Group)
+                .aria_label(t(Text::GeneratorTitle))
+                .flex()
+                .flex_col()
+                .gap(u(space::X4))
+                .p(u(space::X4))
+                .rounded(u(radius::LG))
+                .bg(it.surface_subtle)
+                .child(value)
+                .child(style)
+                .children(options)
+                .child(div().flex().child(
+                    Button::new("use", t(label), ButtonKind::Secondary).on_click(
+                        cx.listener(|this, _, window, cx| this.use_generated(window, cx)),
+                    ),
+                ));
         Some(panel.into_any_element())
     }
 
@@ -844,6 +874,83 @@ impl ItemForm {
         Some(choices.into_any_element())
     }
 
+    /// What is in the field for tags, unless the item has that tag. A tag that differs only in its
+    /// capitals from one of another item is that one.
+    fn typed_tag(&self, cx: &Context<Self>) -> Option<String> {
+        let typed = self.new_tag.read(cx).value();
+        let low = typed.trim().to_lowercase();
+        if low.is_empty() || self.tags.iter().any(|it| it.to_lowercase() == low) {
+            return None;
+        }
+        let mut known = self.index.items.iter().flat_map(|it| &it.tags);
+        let known = known.find(|it| it.to_lowercase() == low);
+        Some(known.map_or_else(|| typed.trim().to_owned(), Clone::clone))
+    }
+
+    fn add_tag(&mut self, tag: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.tags.extend(tag);
+        self.new_tag.update(cx, |it, cx| {
+            it.set_value("", window, cx);
+            it.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Those of all items, and those of this one.
+    fn known_tags(&self) -> Vec<String> {
+        let kept = self.index.items.iter().filter(|it| it.deleted_at.is_none());
+        let mut known: Vec<_> = kept.flat_map(|it| &it.tags).chain(&self.tags).collect();
+        known.sort_by_cached_key(|it| (it.to_lowercase(), (*it).clone()));
+        known.dedup();
+        known.into_iter().cloned().collect()
+    }
+
+    fn toggle_tag(&mut self, tag: &str, cx: &mut Context<Self>) {
+        if let Some(at) = self.tags.iter().position(|it| it == tag) {
+            self.tags.remove(at);
+        } else {
+            self.tags.push(tag.to_owned());
+        }
+        cx.notify();
+    }
+
+    fn tags(&self, cx: &mut Context<Self>) -> AnyElement {
+        let known = self.known_tags();
+        let chosen = (0..known.len()).filter(|at| self.tags.contains(&known[*at]));
+        let chosen: Vec<_> = chosen.collect();
+        let choices = (!known.is_empty()).then(|| {
+            let names = known.iter().map(|it| it.clone().into()).collect();
+            let this = cx.entity().downgrade();
+            let toggle = move |at: usize, _: &mut Window, cx: &mut oriel_ui::gpui::App| {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(tag) = known.get(at) {
+                        this.toggle_tag(tag, cx);
+                    }
+                });
+            };
+            Choices::new(("tag", 0), t(Text::NavTags), names, None, toggle).several(chosen)
+        });
+        let field = TextField::new(&self.new_tag, t(Text::EditNewTag)).disabled(self.is_busy);
+        let field = if self.typed_tag(cx).is_some() {
+            let add = IconButton::new("add-tag", "action.add", t(Text::EditAddTag)).on_click(
+                cx.listener(|this, _, window, cx| {
+                    let tag = this.typed_tag(cx);
+                    this.add_tag(tag, window, cx);
+                }),
+            );
+            field.trailing(add)
+        } else {
+            field
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(u(space::X3))
+            .children(choices)
+            .child(field)
+            .into_any_element()
+    }
+
     /// The way out, always at the bottom.
     fn foot(&self, cx: &mut Context<Self>) -> Div {
         let it = palette(cx);
@@ -968,6 +1075,28 @@ fn line(
     state
 }
 
+/// The enter key adds the tag. Without one it saves, as everywhere else.
+fn tag_input(window: &mut Window, cx: &mut Context<ItemForm>) -> Entity<InputState> {
+    let state = text_input(window, cx);
+    cx.subscribe_in(
+        &state,
+        window,
+        |this, state, event, window, cx| match event {
+            InputEvent::PressEnter { .. } if state.read(cx).value().trim().is_empty() => {
+                this.save(window, cx);
+            }
+            InputEvent::PressEnter { .. } => {
+                let tag = this.typed_tag(cx);
+                this.add_tag(tag, window, cx);
+            }
+            InputEvent::Change => cx.notify(),
+            _ => {}
+        },
+    )
+    .detach();
+    state
+}
+
 fn lines(text: &str, window: &mut Window, cx: &mut Context<ItemForm>) -> Entity<TextareaState> {
     let state = text_area(window, cx);
     state.update(cx, |it, cx| it.set_value(text.to_owned(), window, cx));
@@ -1038,6 +1167,18 @@ impl Render for ItemForm {
                 });
             },
         );
+        let this = cx.entity().downgrade();
+        let favorite = Checkbox::new(
+            "favorite",
+            t(Text::EditFavorite),
+            self.is_favorite,
+            move |is_on, _, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.is_favorite = is_on;
+                    cx.notify();
+                });
+            },
+        );
         let notes = TextArea::new(&self.notes, input_label("notes"));
         let fields = div()
             .flex()
@@ -1051,7 +1192,9 @@ impl Render for ItemForm {
             .children(self.websites(cx))
             .child(notes)
             .children(self.folder(cx))
+            .child(self.tags(cx))
             .child(self.customs(cx))
+            .child(favorite)
             .child(reprompt);
         div()
             .key_context("Form")

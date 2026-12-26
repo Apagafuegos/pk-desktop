@@ -10,9 +10,11 @@ publish.workspace = true
 
 [dependencies]
 base64.workspace = true
+oriel-bridge.workspace = true
 oriel-client.workspace = true
 oriel-crypto.workspace = true
 oriel-domain.workspace = true
+oriel-ipc-proto.workspace = true
 oriel-platform.workspace = true
 nucleo.workspace = true
 reqwest.workspace = true

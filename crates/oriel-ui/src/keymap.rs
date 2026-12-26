@@ -17,7 +17,11 @@ actions!(
         GoBack,
         NewItem,
         EditItem,
-        SaveItem
+        SaveItem,
+        /// In the quick search: what most people want from the item.
+        UseItem,
+        ShowInVault,
+        QuitApp
     ]
 );
 
@@ -30,6 +34,7 @@ pub fn bind_keys(cx: &mut App) {
     let either = |on_mac, elsewhere| if mac { on_mac } else { elsewhere };
     let mut keys = vec![
         KeyBinding::new(either("cmd-l", "ctrl-l"), LockVault, None),
+        KeyBinding::new(either("cmd-q", "ctrl-q"), QuitApp, None),
         KeyBinding::new(either("cmd-f", "ctrl-f"), FocusSearch, here),
         KeyBinding::new("escape", GoBack, here),
         KeyBinding::new(either("cmd-n", "ctrl-n"), NewItem, here),
@@ -48,6 +53,21 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("down", SelectNext, context),
             KeyBinding::new("up", SelectPrevious, context),
             KeyBinding::new("enter", OpenItem, context),
+        ]);
+    }
+    // The quick search has a window of its own.
+    let quick = Some("Launcher");
+    let field = Some("Launcher > Input");
+    for context in [quick, field] {
+        keys.extend([
+            KeyBinding::new("escape", GoBack, context),
+            KeyBinding::new("down", SelectNext, context),
+            KeyBinding::new("up", SelectPrevious, context),
+            KeyBinding::new("enter", UseItem, context),
+            KeyBinding::new(either("cmd-enter", "ctrl-enter"), ShowInVault, context),
+            KeyBinding::new(either("cmd-u", "ctrl-u"), CopyUsername, context),
+            KeyBinding::new(either("cmd-p", "ctrl-p"), CopyPassword, context),
+            KeyBinding::new(either("cmd-t", "ctrl-t"), CopyCode, context),
         ]);
     }
     cx.bind_keys(keys);

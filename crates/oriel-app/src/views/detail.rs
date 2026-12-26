@@ -15,14 +15,16 @@ use oriel_ui::gpui::{
 };
 use oriel_ui::{
     Button, ButtonKind, IconButton, InputEvent, InputState, Moves, Px, Scrollbar, TextField,
-    Typeset, conceal_later, concealed, host_of, icon, mark, masked_input, notice, palette, radius,
-    ring, space, typography, u,
+    Typeset, conceal_later, concealed, icon, mark, masked_input, notice, palette, radius, ring,
+    space, typography, u,
 };
 
 use super::eye;
 use super::look::{copy_label, labels, main_field, signs, tile_of};
 use crate::Services;
-use crate::copying::{Copying, LookAt, keys};
+use crate::copying::{Copying, LookAt, Told, keys};
+use crate::opening::{self, web_address};
+use crate::shared::Shared;
 use crate::texts::{Message, Text, error_text, field_label, m, named, seconds, t};
 
 /// Longer lines are hard to read, and take the buttons far from their values.
@@ -131,6 +133,9 @@ impl Detail {
         })
         .detach();
         cx.observe(&this.copying, |_, _, cx| cx.notify()).detach();
+        // What the button for the website does depends on them.
+        let browsers = Shared::of(&this.services, cx).browsers;
+        cx.observe(&browsers, |_, _, cx| cx.notify()).detach();
         this._activation = vec![cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.conceal_all(cx);
@@ -547,6 +552,17 @@ impl Detail {
             .into_any_element()
     }
 
+    fn open(&self, address: String, cx: &mut Context<Self>) {
+        let told = opening::open(&self.services, &self.summary.id, address, cx);
+        let copying = self.copying.clone();
+        cx.spawn(async move |_, cx| {
+            if let Some(told) = told.await {
+                copying.update(cx, |_, cx| cx.emit(Told(told)));
+            }
+        })
+        .detach();
+    }
+
     /// What people mostly come for.
     fn main_actions(&self, item: &ItemDetail, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mut buttons = Vec::new();
@@ -569,10 +585,14 @@ impl Detail {
         });
         if let Some(address) = addresses.into_iter().next() {
             buttons.push(
-                Button::new("open", t(Text::ItemOpen), ButtonKind::Secondary)
-                    .icon("action.openExternal")
-                    .on_click(move |_, _, cx| cx.open_url(&address))
-                    .into_any_element(),
+                Button::new(
+                    "open",
+                    opening::label(&self.services, cx),
+                    ButtonKind::Secondary,
+                )
+                .icon("action.openExternal")
+                .on_click(cx.listener(move |this, _, _, cx| this.open(address.clone(), cx)))
+                .into_any_element(),
             );
         }
         if buttons.is_empty() {
@@ -947,16 +967,6 @@ fn group_of(field: &Field) -> u8 {
         Some("notes") => 3,
         _ => 0,
     }
-}
-
-/// What the browser can open. Items may have other addresses, such as those of apps.
-fn web_address(text: &str) -> Option<String> {
-    host_of(text)?;
-    Some(if text.contains("://") {
-        text.to_owned()
-    } else {
-        format!("https://{text}")
-    })
 }
 
 /// The number of a card as it is on the card, such as `4111 1111 1111 1111`.

@@ -3,22 +3,22 @@
 use std::time::Duration;
 
 use oriel_services::requests::{
-    CancelBiometrics, CancelSignIn, Register, SecondFactor, SignIn, Unlock, UnlockWithBiometrics,
-    seconds_until,
+    CancelBiometrics, CancelSignIn, RefuseBrowser, Register, SecondFactor, SignIn, Unlock,
+    UnlockWithBiometrics, seconds_until,
 };
-use oriel_services::{Method, Secret, ServiceError, Shortcut, SignInStep};
+use oriel_services::{Asking, Method, Secret, ServiceError, Shortcut, SignInStep};
 use oriel_ui::gpui::prelude::*;
 use oriel_ui::gpui::{
     AnyElement, Context, Entity, Focusable, Role, SharedString, Subscription, Window, div, px,
 };
 use oriel_ui::{
-    Button, ButtonKind, InputEvent, InputState, Moves, TextField, Typeset, mark, masked_input,
-    motion, notice, palette, space, text_input, typography, u,
+    Button, ButtonKind, Checkbox, InputEvent, InputState, Moves, TextField, Typeset, mark,
+    masked_input, motion, notice, palette, space, text_input, typography, u,
 };
 
 use super::eye;
 use crate::Services;
-use crate::texts::{Message, Text, error_text, m, seconds, t};
+use crate::texts::{Message, Text, error_text, m, named, seconds, t};
 
 /// From here on there is room for the side with the logo.
 pub const WIDE: f32 = 820.0;
@@ -51,6 +51,10 @@ pub struct Door {
     shortcut: Shortcut,
     /// The system asks for the fingerprint. The password works meanwhile.
     is_asking: bool,
+    /// A browser that is unlocked together with the vault.
+    asking: Option<Asking>,
+    /// The user can leave that browser locked.
+    unlocks_too: bool,
     error: Option<SharedString>,
     /// How often something was wrong.
     refusals: usize,
@@ -95,6 +99,8 @@ impl Door {
             is_busy: false,
             shortcut: Shortcut::Off,
             is_asking: false,
+            asking: None,
+            unlocks_too: true,
             error,
             refusals: 0,
             retry_at: None,
@@ -133,6 +139,57 @@ impl Door {
             this.touch(window, cx);
         }
         this
+    }
+
+    pub fn set_asking(&mut self, asking: Option<Asking>, cx: &mut Context<Self>) {
+        let is_same = asking.as_ref().map(|it| &it.id) == self.asking.as_ref().map(|it| &it.id);
+        if !is_same {
+            self.unlocks_too = true;
+        }
+        self.asking = asking;
+        cx.notify();
+    }
+
+    /// Tells the browser no, if the user wants it to stay locked. Comes before unlocking, which
+    /// would answer yes.
+    fn refusal(&self) -> impl Future<Output = ()> + use<> {
+        let refused = self.asking.as_ref().filter(|_| !self.unlocks_too);
+        let refusal = refused.map(|it| RefuseBrowser(it.id.clone()));
+        let services = self.services.clone();
+        async move {
+            if let Some(refusal) = refusal {
+                // It may have given up already.
+                let _ = services.call(refusal).await;
+            }
+        }
+    }
+
+    /// Who else is unlocked.
+    fn companion(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let asking = self.asking.as_ref()?;
+        if !matches!(self.step, Step::Unlock | Step::Pin) {
+            return None;
+        }
+        let this = cx.entity().downgrade();
+        let too = Checkbox::new(
+            "too",
+            named(Text::AskToo, &asking.browser),
+            self.unlocks_too,
+            move |unlocks_too, _, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    if this.is_busy {
+                        return;
+                    }
+                    this.unlocks_too = unlocks_too;
+                    if this.is_asking {
+                        // The finger may already be on its way.
+                        cx.background_spawn(this.refusal()).detach();
+                    }
+                    cx.notify();
+                });
+            },
+        );
+        Some(too.into_any_element())
     }
 
     fn fields(&self) -> [&Entity<InputState>; 5] {
@@ -274,7 +331,12 @@ impl Door {
         }
         let pin = Secret::new(self.code.read(cx).value().to_string());
         let pin = has_pin.then_some(pin);
-        let answer = self.services.call(UnlockWithBiometrics { pin });
+        let refusal = self.refusal();
+        let services = self.services.clone();
+        let answer = async move {
+            refusal.await;
+            services.call(UnlockWithBiometrics { pin }).await
+        };
         self.is_asking = true;
         self.error = None;
         cx.notify();
@@ -335,9 +397,11 @@ impl Door {
         let services = self.services.clone();
         let step = self.step;
         let code = secret(&self.code);
+        let refusal = self.refusal();
         let answer = async move {
             match step {
                 Step::Unlock => {
+                    refusal.await;
                     let done = services.call(Unlock { password }).await;
                     done.map(|()| SignInStep::Done)
                 }
@@ -601,6 +665,7 @@ impl Render for Door {
                     }),
             )
             .child(motion::shaken(fields, self.refusals))
+            .children(self.companion(cx))
             .children(paused)
             .children(error.map(|it| notice("error", it, cx)))
             .child(

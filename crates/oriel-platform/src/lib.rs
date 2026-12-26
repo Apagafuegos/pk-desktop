@@ -3,6 +3,7 @@
 mod biometrics;
 mod clipboard;
 mod hardening;
+mod hotkey;
 mod language;
 
 use std::path::PathBuf;
@@ -10,6 +11,7 @@ use std::path::PathBuf;
 pub use biometrics::{Answer, Availability, BiometricError, BiometricVault, Nothing, biometrics};
 pub use clipboard::{Cleared, Clipboard, ClipboardError};
 pub use hardening::harden;
+pub use hotkey::{DEFAULT_HOTKEY, Hotkey, HotkeyState, is_hotkey};
 pub use language::language;
 
 /// Where the app keeps its files. `ORIEL_DATA_DIR` moves it, for a second account or a test.

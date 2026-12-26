@@ -2,9 +2,12 @@
 
 mod app;
 mod copying;
+mod opening;
+mod shared;
 pub mod shell;
 pub mod texts;
 mod views;
+mod windows;
 
 pub use app::App;
 

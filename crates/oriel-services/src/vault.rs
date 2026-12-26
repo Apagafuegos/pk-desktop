@@ -8,9 +8,10 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use oriel_client::{ApiRequest, LocalVault, Session, Sync};
-use oriel_crypto::{SecretVec, UserKey, UserSubkeys};
+use oriel_crypto::{SecretVec, SessionMetadata, UserKey, UserSubkeys};
 use oriel_domain::models::{ItemKind, ItemSummary, VaultItem};
 use oriel_domain::totp::{parse_otp, totp_at};
+use oriel_ipc_proto::seal_unlock_session;
 use zeroize::Zeroizing;
 
 use crate::detail::{ItemDetail, value};
@@ -20,6 +21,9 @@ use crate::{Secret, ServiceError, now_ms};
 
 /// How long the master password counts for an item that asks for it.
 const CONFIRMED_FOR: Duration = Duration::from_secs(5 * 60);
+
+/// How long a browser has for opening the vault after the answer.
+const SESSION_ANSWER_SECS: u64 = 60;
 
 /// Names, user names and addresses of everything in the vault. Nothing secret, but still private:
 /// drop it when the vault is locked.
@@ -47,6 +51,9 @@ pub struct Code {
 }
 
 struct Open {
+    user_id: String,
+    /// For the browsers that the user opens together with this app.
+    user_key: UserKey,
     /// For what is not in the vault, see [`Record`].
     subkeys: UserSubkeys,
     vault: LocalVault,
@@ -101,6 +108,8 @@ impl Vault {
     ) -> Result<(), ServiceError> {
         let session = Session::new(copy_of(user_key)?).map_err(|_| ServiceError::Damaged)?;
         let opened = Box::new(Open {
+            user_id: user_id.to_owned(),
+            user_key: copy_of(user_key)?,
             subkeys: user_key
                 .derive_subkeys()
                 .map_err(|_| ServiceError::Damaged)?,
@@ -122,6 +131,25 @@ impl Vault {
     /// The key itself, shortly after the master password. `None` later.
     pub fn fresh_key(&self) -> Result<Option<UserKey>, ServiceError> {
         self.with(|it| it.fresh_key.as_ref().map(|it| copy_of(&it.0)).transpose())
+    }
+
+    /// The key of the open vault for a browser, which alone can read it with the other half of
+    /// `response_key`. Whether the browser may have it is decided before. With the ID of the user.
+    pub fn seal_session(&self, response_key: &[u8]) -> Result<(String, Vec<u8>), ServiceError> {
+        self.with(|open| {
+            let now = u64::try_from(now_ms() / 1000).unwrap_or_default();
+            let metadata = SessionMetadata {
+                account_id: open.user_id.clone(),
+                created_at_unix: now,
+                expires_at_unix: now + SESSION_ANSWER_SECS,
+                auth_epoch: 1,
+            };
+            let sealed = seal_unlock_session(response_key, &open.user_key, &metadata);
+            Ok((
+                open.user_id.clone(),
+                sealed.map_err(|_| ServiceError::Damaged)?,
+            ))
+        })
     }
 
     /// Closes the store and erases the keys. Returns whether the vault was open.

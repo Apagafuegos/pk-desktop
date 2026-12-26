@@ -153,14 +153,15 @@ impl RenderOnce for Checkbox {
 
 type OnChoose = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
-/// One of a few, all of them visible.
+/// One of a few, or several of them, all visible.
 #[derive(IntoElement)]
 pub struct Choices {
     id: &'static str,
     at: usize,
     label: SharedString,
     options: Vec<SharedString>,
-    chosen: Option<usize>,
+    chosen: Vec<usize>,
+    is_several: bool,
     is_label_hidden: bool,
     on_choose: OnChoose,
 }
@@ -179,10 +180,19 @@ impl Choices {
             at,
             label: label.into(),
             options,
-            chosen,
+            chosen: chosen.into_iter().collect(),
+            is_several: false,
             is_label_hidden: false,
             on_choose: Rc::new(on_choose),
         }
+    }
+
+    /// Each can be chosen, whatever the others are. Choosing one again takes it back.
+    #[must_use]
+    pub fn several(mut self, chosen: Vec<usize>) -> Self {
+        self.chosen = chosen;
+        self.is_several = true;
+        self
     }
 
     /// Only for people who cannot see that the options say it already.
@@ -197,11 +207,15 @@ impl RenderOnce for Choices {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let it = palette(cx);
         let options = self.options.into_iter().enumerate().map(|(at, label)| {
-            let is_chosen = self.chosen == Some(at);
+            let is_chosen = self.chosen.contains(&at);
             let choose = self.on_choose.clone();
             div()
                 .id(at)
-                .role(Role::RadioButton)
+                .role(if self.is_several {
+                    Role::CheckBox
+                } else {
+                    Role::RadioButton
+                })
                 .aria_label(label.clone())
                 .aria_toggled(if is_chosen {
                     Toggled::True
@@ -237,7 +251,11 @@ impl RenderOnce for Choices {
         });
         div()
             .id((self.id, self.at))
-            .role(Role::RadioGroup)
+            .role(if self.is_several {
+                Role::Group
+            } else {
+                Role::RadioGroup
+            })
             .aria_label(self.label.clone())
             .flex()
             .flex_col()
