@@ -12,8 +12,8 @@ use oriel_ui::gpui::{
     AnyElement, Context, Entity, Focusable, Role, SharedString, Subscription, Window, div, px,
 };
 use oriel_ui::{
-    Button, ButtonKind, IconButton, InputEvent, InputState, Moves, TextField, Typeset, mark,
-    masked_input, motion, notice, palette, radius, space, text_input, typography, u,
+    Button, ButtonKind, Checkbox, InputEvent, InputState, Moves, TextField, Typeset, mark,
+    masked_input, motion, notice, palette, space, text_input, typography, u,
 };
 
 use super::eye;
@@ -53,6 +53,8 @@ pub struct Door {
     is_asking: bool,
     /// A browser that is unlocked together with the vault.
     asking: Option<Asking>,
+    /// The user can leave that browser locked.
+    unlocks_too: bool,
     error: Option<SharedString>,
     /// How often something was wrong.
     refusals: usize,
@@ -98,6 +100,7 @@ impl Door {
             shortcut: Shortcut::Off,
             is_asking: false,
             asking: None,
+            unlocks_too: true,
             error,
             refusals: 0,
             retry_at: None,
@@ -139,46 +142,54 @@ impl Door {
     }
 
     pub fn set_asking(&mut self, asking: Option<Asking>, cx: &mut Context<Self>) {
+        let is_same = asking.as_ref().map(|it| &it.id) == self.asking.as_ref().map(|it| &it.id);
+        if !is_same {
+            self.unlocks_too = true;
+        }
         self.asking = asking;
         cx.notify();
     }
 
-    /// Who else is unlocked, and a way to say no.
+    /// Tells the browser no, if the user wants it to stay locked. Comes before unlocking, which
+    /// would answer yes.
+    fn refusal(&self) -> impl Future<Output = ()> + use<> {
+        let refused = self.asking.as_ref().filter(|_| !self.unlocks_too);
+        let refusal = refused.map(|it| RefuseBrowser(it.id.clone()));
+        let services = self.services.clone();
+        async move {
+            if let Some(refusal) = refusal {
+                // It may have given up already.
+                let _ = services.call(refusal).await;
+            }
+        }
+    }
+
+    /// Who else is unlocked.
     fn companion(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let asking = self.asking.as_ref()?;
         if !matches!(self.step, Step::Unlock | Step::Pin) {
             return None;
         }
-        let it = palette(cx);
-        let id = asking.id.clone();
-        let line = div()
-            .flex()
-            .items_center()
-            .gap(u(space::X2))
-            .pl(u(space::X3))
-            .pr(u(space::X1))
-            .py(u(space::X1))
-            .rounded(u(radius::MD))
-            .bg(it.surface_subtle)
-            .typeset(&typography::LABEL)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(named(Text::AskToo, &asking.browser)),
-            )
-            .child(
-                IconButton::new(
-                    "refuse",
-                    "action.close",
-                    named(Text::AskNotThis, &asking.browser),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let refusal = this.services.call(RefuseBrowser(id.clone()));
-                    cx.background_spawn(refusal).detach();
-                })),
-            );
-        Some(line.into_any_element())
+        let this = cx.entity().downgrade();
+        let too = Checkbox::new(
+            "too",
+            named(Text::AskToo, &asking.browser),
+            self.unlocks_too,
+            move |unlocks_too, _, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    if this.is_busy {
+                        return;
+                    }
+                    this.unlocks_too = unlocks_too;
+                    if this.is_asking {
+                        // The finger may already be on its way.
+                        cx.background_spawn(this.refusal()).detach();
+                    }
+                    cx.notify();
+                });
+            },
+        );
+        Some(too.into_any_element())
     }
 
     fn fields(&self) -> [&Entity<InputState>; 5] {
@@ -320,7 +331,12 @@ impl Door {
         }
         let pin = Secret::new(self.code.read(cx).value().to_string());
         let pin = has_pin.then_some(pin);
-        let answer = self.services.call(UnlockWithBiometrics { pin });
+        let refusal = self.refusal();
+        let services = self.services.clone();
+        let answer = async move {
+            refusal.await;
+            services.call(UnlockWithBiometrics { pin }).await
+        };
         self.is_asking = true;
         self.error = None;
         cx.notify();
@@ -381,9 +397,11 @@ impl Door {
         let services = self.services.clone();
         let step = self.step;
         let code = secret(&self.code);
+        let refusal = self.refusal();
         let answer = async move {
             match step {
                 Step::Unlock => {
+                    refusal.await;
                     let done = services.call(Unlock { password }).await;
                     done.map(|()| SignInStep::Done)
                 }
@@ -646,8 +664,8 @@ impl Render for Door {
                         this.child(div().text_color(it.text_muted).truncate().child(email))
                     }),
             )
-            .children(self.companion(cx))
             .child(motion::shaken(fields, self.refusals))
+            .children(self.companion(cx))
             .children(paused)
             .children(error.map(|it| notice("error", it, cx)))
             .child(

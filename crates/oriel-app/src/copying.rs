@@ -10,6 +10,7 @@ use oriel_ui::gpui::{App, AppContext, Context, EventEmitter, SharedString, Task}
 
 use crate::Services;
 use crate::texts::{Message, copied, error_text, m, seconds};
+use crate::windows::shown_keys;
 
 const CLEAR_AFTER: Duration = Duration::from_secs(30);
 /// How long a button says that it has copied.
@@ -140,11 +141,7 @@ impl Copying {
     }
 }
 
-/// How a shortcut is written on this system.
+/// How a shortcut is written on this system, such as `Ctrl+L`.
 pub fn keys(key: &str, _: &App) -> SharedString {
-    if cfg!(target_os = "macos") {
-        format!("⌘{key}").into()
-    } else {
-        format!("Ctrl+{key}").into()
-    }
+    shown_keys(&format!("cmdorctrl+{}", key.to_lowercase()))
 }

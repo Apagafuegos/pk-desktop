@@ -2,9 +2,30 @@
 
 The desktop app of Oriel, a password manager for your own server. It is written in Rust with [GPUI](https://gpui.rs) and runs on Linux, macOS and Windows.
 
-## Try it
+## Install
+
+Each [release](https://github.com/Apagafuegos/oriel-desktop/releases) has a `.deb` for Debian and Ubuntu, a `.dmg` for macOS and an installer for Windows. The programs are not signed by Apple or Microsoft, so these systems ask before they open them for the first time.
+
+## Connect a browser
+
+The browser needs the [Oriel extension](https://github.com/Apagafuegos/oriel-extension).
+
+1. In Oriel, open Settings and choose “Connect a browser”.
+2. In the settings of the extension, choose “Connect the desktop app”.
+3. Compare the five words that both of them show, and confirm them on both sides.
+
+From then on, the desktop app unlocks and locks the browser, and “Open and fill” opens the website of a login with the form already filled in. Browsers from Snap or Flatpak are kept apart from other programs, so use the ones from the website of the browser.
+
+## Quick search
+
+`Ctrl+Shift+Space` (`⌘⇧Space` on macOS) opens a search over every other window. `Enter` opens the login in the browser and fills it in. The keys can be changed in Settings. On a desktop that lets no program choose keys, make a shortcut there that runs `oriel-desktop --launcher`.
+
+Oriel keeps running for this when its window is closed. Settings has a switch for it.
+
+## Run it from source
 
 ```bash
+cargo build -p oriel-nm-host   # what browsers start to reach the app
 cargo run -p oriel-app
 ```
 
@@ -13,6 +34,7 @@ On Debian or Ubuntu, building needs `libfontconfig-dev libxkbcommon-dev libxkbco
 | Variable | What it does |
 |---|---|
 | `ORIEL_DATA_DIR` | Keeps the files in this folder, for a second account or a test |
+| `ORIEL_RUNTIME_DIR` | Keeps the socket for browsers in this folder. Its path has to be short |
 | `ORIEL_LANG` | Uses this language, such as `de` |
 | `ORIEL_APPEARANCE` | `light`, `dark` or `contrast` instead of what the system says |
 
@@ -23,6 +45,14 @@ Unlocking with a fingerprint needs a reader with an enrolled finger (`fprintd`),
 ```bash
 sudo install -m644 packaging/linux/com.oriel.desktop.policy /usr/share/polkit-1/actions/
 ```
+
+## Packages
+
+```bash
+scripts/package.sh
+```
+
+This puts the package for the system it runs on into `dist`. A tag such as `v0.1.0` builds all of them and publishes a release.
 
 ## Shortcuts
 
@@ -42,7 +72,10 @@ sudo install -m644 packaging/linux/com.oriel.desktop.policy /usr/share/polkit-1/
 | `oriel-app` | The window and its views |
 | `oriel-ui` | The look, the controls and the shortcuts. The only crate that depends on GPUI |
 | `oriel-services` | Account, vault, search and synchronization, on threads of their own |
-| `oriel-platform` | What differs between the systems: clipboard, crash dumps, folders, fingerprint |
+| `oriel-bridge` | The other end of the extension: pairing, unlocking together, open and fill |
+| `oriel-nm-host` | The small program that browsers start, which passes messages between the extension and the app |
+| `oriel-endpoint` | The socket or pipe between that program and the app |
+| `oriel-platform` | What differs between the systems: clipboard, crash dumps, folders, fingerprint, the keys for quick search |
 
 Cryptography and the encrypted store come from [oriel-core](https://github.com/Apagafuegos/oriel-core), the look from [oriel-design](https://github.com/Apagafuegos/oriel-design).
 

@@ -1,0 +1,38 @@
+[Desktop Entry]
+Type=Application
+Name=Oriel
+GenericName=Password manager
+GenericName[de]=Passwortmanager
+GenericName[es]=Gestor de contraseñas
+GenericName[fr]=Gestionnaire de mots de passe
+GenericName[it]=Gestore di password
+GenericName[ja]=パスワードマネージャー
+GenericName[ko]=비밀번호 관리자
+GenericName[nl]=Wachtwoordbeheerder
+GenericName[pl]=Menedżer haseł
+GenericName[pt]=Gerenciador de senhas
+GenericName[ru]=Менеджер паролей
+GenericName[tr]=Parola yöneticisi
+GenericName[zh]=密码管理器
+Exec=oriel-desktop
+Icon=com.oriel.desktop
+StartupWMClass=com.oriel.desktop
+Categories=Utility;Security;
+Keywords=password;login;passkey;vault;
+Actions=quick-search;
+
+[Desktop Action quick-search]
+Name=Quick search
+Name[de]=Schnellsuche
+Name[es]=Búsqueda rápida
+Name[fr]=Recherche rapide
+Name[it]=Ricerca rapida
+Name[ja]=クイック検索
+Name[ko]=빠른 검색
+Name[nl]=Snel zoeken
+Name[pl]=Szybkie wyszukiwanie
+Name[pt]=Busca rápida
+Name[ru]=Быстрый поиск
+Name[tr]=Hızlı arama
+Name[zh]=快速搜索
+Exec=oriel-desktop --launcher

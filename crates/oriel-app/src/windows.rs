@@ -24,7 +24,8 @@ use crate::texts::{Text, named, t};
 use crate::views::launcher::Launcher;
 
 const APP: &str = "com.oriel.desktop";
-const QUICK: (f32, f32) = (640.0, 452.0);
+/// Has room for seven whole rows.
+const QUICK: (f32, f32) = (760.0, 496.0);
 
 pub struct Windows {
     services: Services,
@@ -165,7 +166,10 @@ pub fn shown_keys(keys: &str) -> SharedString {
         ("ctrl", true) => "⌃".to_owned(),
         ("alt", true) => "⌥".to_owned(),
         ("shift", true) => "⇧".to_owned(),
-        ("cmdorctrl", false) => "Ctrl".to_owned(),
+        ("cmdorctrl" | "ctrl", false) => t(Text::KeyCtrl).to_string(),
+        ("shift", false) => t(Text::KeyShift).to_string(),
+        ("enter", false) => t(Text::KeyEnter).to_string(),
+        ("space", _) => t(Text::KeySpace).to_string(),
         ("super", false) => if cfg!(windows) { "Win" } else { "Super" }.to_owned(),
         (key, _) => {
             let mut letters = key.chars();

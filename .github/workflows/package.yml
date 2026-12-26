@@ -1,0 +1,65 @@
+name: Packages
+
+# What people install, for every system. A pull request builds them only when it changes how.
+on:
+  workflow_call:
+  workflow_dispatch:
+  pull_request:
+    paths: ["packaging/**", "scripts/package.sh", ".github/workflows/package.yml"]
+
+concurrency:
+  group: packages-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Ubuntu, because the app runs on this version and all later ones.
+        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No cache here: nothing from another run may get into a release.
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.100.1"
+      - if: runner.os == 'Linux'
+        run: >-
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev
+          dpkg-dev mesa-vulkan-drivers xvfb
+      - if: runner.os == 'Windows'
+        run: test -d '/c/Program Files (x86)/Inno Setup 6' || choco install innosetup -y --no-progress
+      - run: scripts/package.sh
+      # Installed as people do it, and started once.
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y ./dist/*.deb
+          test -x /usr/lib/oriel-desktop/oriel-nm-host
+          xvfb-run -a oriel-desktop --smoke
+      - if: runner.os == 'macOS'
+        run: |
+          hdiutil attach -quiet dist/*.dmg
+          codesign --verify --deep --strict /Volumes/Oriel/Oriel.app
+          test -x /Volumes/Oriel/Oriel.app/Contents/MacOS/oriel-nm-host
+          hdiutil detach -quiet /Volumes/Oriel
+      - if: runner.os == 'Windows'
+        run: |
+          MSYS2_ARG_CONV_EXCL='*' ./dist/*.exe /VERYSILENT /SUPPRESSMSGBOXES
+          test -f "$LOCALAPPDATA/Programs/Oriel/oriel-nm-host.exe"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.os }}
+          path: dist
+          if-no-files-found: error

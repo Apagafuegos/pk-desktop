@@ -1,0 +1,56 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: Tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # To see whether the tag is on the main branch.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a commit of the main branch, and the version of the app as the tag
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+
+  ci:
+    name: CI
+    needs: tag
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    name: Packages
+    needs: tag
+    uses: ./.github/workflows/package.yml
+
+  publish:
+    name: Publish
+    needs: [ci, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: dist
+      - run: sha256sum -- * > SHA256SUMS
+        working-directory: dist
+      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "Oriel ${GITHUB_REF_NAME#v} for the desktop" --generate-notes dist/*
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

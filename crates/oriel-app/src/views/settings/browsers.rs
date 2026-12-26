@@ -7,8 +7,7 @@ use oriel_services::{Browser, Installed, Pairing, PairingProblem, ServiceError};
 use oriel_ui::gpui::prelude::*;
 use oriel_ui::gpui::{AnyElement, Context, Role, SharedString, Window, div};
 use oriel_ui::{
-    Button, ButtonKind, Checkbox, IconButton, MONO, Typeset, notice, palette, radius, space,
-    typography, u,
+    Button, ButtonKind, Checkbox, MONO, Typeset, notice, palette, radius, space, typography, u,
 };
 
 use super::{card, heading};
@@ -77,7 +76,7 @@ impl BrowsersCard {
         let this = cx.entity().downgrade();
         let trust = Checkbox::new(
             ("trust", at),
-            t(Text::BrowsersTrust),
+            named(Text::BrowsersTrust, &it.name),
             it.is_trusted,
             move |is_trusted, _, cx| {
                 let answer = services.call(TrustBrowser {
@@ -125,11 +124,17 @@ impl BrowsersCard {
                     .when(!is_removing, |this| {
                         let id = id.clone();
                         this.child(
-                            IconButton::new(("remove", at), "action.close", remove.clone())
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                            Button::new(
+                                ("remove", at),
+                                t(Text::BrowsersDisconnect),
+                                ButtonKind::Quiet,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
                                     this.removing = Some(id.clone());
                                     cx.notify();
-                                })),
+                                },
+                            )),
                         )
                     }),
             )
@@ -166,7 +171,12 @@ impl BrowsersCard {
     }
 
     fn cancel(id: &'static str, label: SharedString, cx: &Context<Self>) -> Button {
-        Button::new(id, label, ButtonKind::Quiet).on_click(cx.listener(|this, _, _, cx| {
+        let kind = if id == "cancel-pairing" {
+            ButtonKind::Secondary
+        } else {
+            ButtonKind::Quiet
+        };
+        Button::new(id, label, kind).on_click(cx.listener(|this, _, _, cx| {
             let answer = this.services.call(CancelPairing);
             this.ask(answer, cx);
         }))

@@ -149,6 +149,13 @@ fn from_a_new_account_to_a_locked_vault() {
     // Changes are not lost by accident.
     cx.simulate_keystrokes(&secondary("e"));
     wait(cx, |cx| has_form(cx));
+    // A password that is there stays until the user takes the new one.
+    let form = open.read_with(cx, |it, _| it.form()).unwrap();
+    form.update_in(cx, |it, window, cx| it.toggle_generator(window, cx));
+    form.update(cx, |it, cx| assert!(!it.is_changed(cx)));
+    form.update_in(cx, |it, window, cx| it.use_generated(window, cx));
+    form.update(cx, |it, cx| assert!(it.is_changed(cx)));
+    drop(form);
     cx.simulate_input(" of Jane");
     cx.simulate_keystrokes("escape");
     assert!(has_form(cx));

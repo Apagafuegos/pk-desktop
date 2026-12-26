@@ -187,7 +187,7 @@ impl Render for Permit {
         let this = cx.entity().downgrade();
         let trust = Checkbox::new(
             "trust",
-            named(Text::AskTrust, name),
+            named(Text::BrowsersTrust, name),
             self.trusts,
             move |trusts, _, cx| {
                 let _ = this.update(cx, |this, cx| {

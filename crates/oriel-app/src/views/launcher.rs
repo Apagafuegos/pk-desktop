@@ -244,12 +244,12 @@ impl Launcher {
             return Vec::new();
         };
         let main = main_use(item, self.shared.browsers.read(cx).is_connected());
-        let mut all = vec![(main, "Enter".into())];
+        let mut all = vec![(main, t(Text::KeyEnter))];
         let login = item.kind == ItemKind::Login;
         if login && item.subtitle.as_ref().is_some_and(|it| !it.is_empty()) {
             all.push((Use::Copy("username"), keys("U", cx)));
         }
-        if login && main != Use::Copy("password") {
+        if login && !matches!(main, Use::Copy("password") | Use::OpenAndCopy) {
             all.push((Use::Copy("password"), keys("P", cx)));
         }
         if item.has_totp {
@@ -380,7 +380,6 @@ impl Launcher {
         let line = div()
             .flex()
             .flex_none()
-            .flex_wrap()
             .items_center()
             .gap(u(space::X1))
             .p(u(space::X2))
@@ -425,9 +424,17 @@ impl Launcher {
                 .when(at == 0, |this| {
                     this.font_weight(oriel_ui::gpui::FontWeight::SEMIBOLD)
                 })
-                .child(label)
+                .min_w_0()
+                .map(|this| match what {
+                    // With the image, the name of what is copied is enough.
+                    Use::Copy(field) if at > 0 => this
+                        .child(icon("action.copy", it.text_muted).size(u(Px(14.0))))
+                        .child(div().min_w_0().truncate().child(field_label(field))),
+                    _ => this.child(div().min_w_0().truncate().child(label)),
+                })
                 .child(
                     div()
+                        .flex_none()
                         .px(u(Px(5.0)))
                         .rounded(u(radius::SM))
                         .border_1()
