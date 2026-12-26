@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use oriel_bridge::{Bridge, Show};
 use oriel_client::{ApiRequest, Sync};
 use oriel_platform::{Availability, BiometricVault};
 use tokio::sync::Mutex;
@@ -11,6 +12,7 @@ use tokio::sync::Mutex;
 use crate::account::{Account, Accounts};
 use crate::biometrics::Shortcut;
 use crate::bridge::Events;
+use crate::browsers;
 use crate::files::Files;
 use crate::net::{Net, NetError};
 use crate::tokens::TokenStore;
@@ -23,6 +25,22 @@ pub enum LockReason {
     Idle,
     /// The computer slept, the screen was locked or another user took over.
     System,
+    /// A paired browser was locked.
+    Browser,
+    /// The app ends.
+    Quit,
+}
+
+impl LockReason {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Idle => "idle",
+            Self::System => "system",
+            Self::Browser => "browser",
+            Self::Quit => "quit",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +54,14 @@ pub enum Event {
     VaultChanged,
     /// The server became reachable, or stopped being so.
     Online(bool),
+    /// A browser came, went or was paired, or the pairing went on.
+    BrowsersChanged,
+    /// A browser wants to be unlocked, and only the user can say whether it may.
+    BrowserAsks,
+    /// The user has started the app again, or pressed the hotkey.
+    Show(Show),
+    /// Another state of the hotkey, or other preferences.
+    PreferencesChanged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +108,8 @@ pub struct Service {
     syncing: Mutex<()>,
     is_online: AtomicBool,
     events: Events<Event>,
+    /// `None` where no browser should connect, as in most tests.
+    browsers: Option<Bridge>,
 }
 
 impl Service {
@@ -109,7 +137,34 @@ impl Service {
             syncing: Mutex::new(()),
             is_online: AtomicBool::new(true),
             events,
+            browsers: None,
         })
+    }
+
+    /// Lets paired browsers connect. `folder` is that of the app, and `endpoint` where they do.
+    #[must_use]
+    pub fn with_browsers(mut self, folder: &Path, endpoint: &Path) -> Self {
+        let (vault, events) = (self.vault.clone(), self.events.clone());
+        let bridge = browsers::start(folder, endpoint, vault.clone(), events.clone());
+        // Whatever has locked the vault, the browsers hear of it.
+        let (theirs, mut heard) = (bridge.clone(), events.stream());
+        tokio::spawn(async move {
+            while let Some(event) = heard.next().await {
+                match event {
+                    Event::Locked(reason) => theirs.locked(reason.name()),
+                    Event::SignedOut => theirs.locked("signed-out"),
+                    _ => {}
+                }
+            }
+        });
+        #[cfg(unix)]
+        tokio::spawn(end_with_the_session(vault, bridge.clone()));
+        self.browsers = Some(bridge);
+        self
+    }
+
+    fn browsers(&self) -> Result<&Bridge, ServiceError> {
+        self.browsers.as_ref().ok_or(ServiceError::NotFound)
     }
 
     fn account(&self) -> Result<Account, ServiceError> {
@@ -192,10 +247,26 @@ impl Service {
     }
 }
 
+/// The computer is about to shut down, or the user signs out of it.
+#[cfg(unix)]
+async fn end_with_the_session(vault: Arc<Vault>, browsers: Bridge) {
+    use tokio::signal::unix::{SignalKind, signal};
+    let Ok(mut end) = signal(SignalKind::terminate()) else {
+        return;
+    };
+    end.recv().await;
+    vault.lock();
+    browsers.locked(LockReason::Quit.name());
+    browsers.stop().await;
+    std::process::exit(0);
+}
+
 /// What the interface can ask for. The answers hold no secrets, except for those of
 /// [`Reveal`](requests::Reveal), [`GetCode`](requests::GetCode) and
 /// [`GetDraft`](requests::GetDraft).
 pub mod requests {
+    use oriel_bridge::BridgeState;
+    use oriel_bridge::manifests::{self, Installed};
     use oriel_crypto::WrappingKey;
     use uuid::Uuid;
 
@@ -207,8 +278,10 @@ pub mod requests {
     use crate::account::{Method, SignInStep, is_pin_too_short};
     use crate::biometrics::Saved;
     use crate::bridge::Request;
+    use crate::browsers::Proof;
     use crate::detail::ItemDetail;
     use crate::draft::Draft;
+    use crate::preferences::{self, Preferences};
     use crate::vault::{Code, Index};
 
     pub struct GetState;
@@ -545,6 +618,162 @@ pub mod requests {
         type Reply = ();
         async fn run(self, it: Arc<Service>) -> Result<(), ServiceError> {
             it.sync().await
+        }
+    }
+
+    /// The paired browsers, and what goes on with them.
+    pub struct GetBrowsers;
+    impl Request<Service> for GetBrowsers {
+        type Reply = BridgeState;
+        async fn run(self, it: Arc<Service>) -> Result<BridgeState, ServiceError> {
+            Ok(it.browsers()?.state())
+        }
+    }
+
+    /// The browsers on this computer.
+    pub struct GetInstalled;
+    impl Request<Service> for GetInstalled {
+        type Reply = Vec<Installed>;
+        async fn run(self, _: Arc<Service>) -> Result<Vec<Installed>, ServiceError> {
+            tokio::task::spawn_blocking(manifests::installed)
+                .await
+                .map_err(|_| ServiceError::Stopped)
+        }
+    }
+
+    /// Lets the browsers find this app, and accepts one new one. The rest comes with
+    /// [`Event::BrowsersChanged`].
+    pub struct StartPairing;
+    impl Request<Service> for StartPairing {
+        type Reply = ();
+        async fn run(self, it: Arc<Service>) -> Result<(), ServiceError> {
+            tokio::task::spawn_blocking(manifests::register)
+                .await
+                .map_err(|_| ServiceError::Stopped)??;
+            it.browsers()?.start_pairing();
+            Ok(())
+        }
+    }
+
+    /// The user sees the same words in the browser.
+    pub struct ConfirmPairing;
+    impl Request<Service> for ConfirmPairing {
+        type Reply = ();
+        async fn run(self, it: Arc<Service>) -> Result<(), ServiceError> {
+            it.browsers()?.confirm_pairing();
+            Ok(())
+        }
+    }
+
+    pub struct CancelPairing;
+    impl Request<Service> for CancelPairing {
+        type Reply = ();
+        async fn run(self, it: Arc<Service>) -> Result<(), ServiceError> {
+            it.browsers()?.cancel_pairing();
+            Ok(())
+        }
+    }
+
+    pub struct RemoveBrowser(pub String);
+    impl Request<Service> for RemoveBrowser {
+        type Reply = ();
+        async fn run(self, it: Arc<Service>) -> Result<(), ServiceError> {
+            Ok(it.browsers()?.remove(&self.0)?)
+        }
+    }
+
+    /// Whether a browser opens without a question while the vault is open here.
+    pub struct TrustBrowser {
+        pub id: String,
+        pub is_trusted: bool,
+    }
+    impl Request<Service> for TrustBrowser {
+        type Reply = ();
+        async fn run(self, it: Arc<Service>) -> Result<(), ServiceError> {
+            Ok(it.browsers()?.trust(&self.id, self.is_trusted)?)
+        }
+    }
+
+    /// Unlocks the browser that asks. `trusts` is for the next times.
+    pub struct AllowBrowser {
+        /// Of the question, not of the browser.
+        pub asking: String,
+        pub proof: Proof,
+        pub trusts: bool,
+    }
+    impl Request<Service> for AllowBrowser {
+        type Reply = ();
+        async fn run(self, it: Arc<Service>) -> Result<(), ServiceError> {
+            match self.proof {
+                Proof::Unlocked => {}
+                Proof::Password(password) => it.accounts.lock().await.check(&password).await?,
+                Proof::Fingerprint { pin } => {
+                    let _turn = it.asking.try_lock().map_err(|_| ServiceError::Cancelled)?;
+                    let id = Accounts::biometric_key(&it.files)?;
+                    let answer = it.biometrics.release(&id.to_string()).await;
+                    let accounts = it.accounts.lock().await;
+                    accounts.biometrics_answered(id, answer, pin).await?;
+                }
+            }
+            let browsers = it.browsers()?;
+            let browser = browsers.answer(&self.asking, true)?;
+            if self.trusts {
+                browsers.trust(&browser, true)?;
+            }
+            Ok(())
+        }
+    }
+
+    pub struct RefuseBrowser(pub String);
+    impl Request<Service> for RefuseBrowser {
+        type Reply = ();
+        async fn run(self, it: Arc<Service>) -> Result<(), ServiceError> {
+            it.biometrics.cancel().await;
+            it.browsers()?.answer(&self.0, false)?;
+            Ok(())
+        }
+    }
+
+    /// Opens the website of a login in the browser used last, which fills it in. Returns the name
+    /// of the browser, or `None` if none is connected.
+    pub struct OpenAndFill {
+        pub item_id: String,
+        pub uri: String,
+    }
+    impl Request<Service> for OpenAndFill {
+        type Reply = Option<String>;
+        async fn run(self, it: Arc<Service>) -> Result<Option<String>, ServiceError> {
+            Ok(it.browsers()?.open_and_fill(&self.item_id, &self.uri))
+        }
+    }
+
+    pub struct GetPreferences;
+    impl Request<Service> for GetPreferences {
+        type Reply = Preferences;
+        async fn run(self, it: Arc<Service>) -> Result<Preferences, ServiceError> {
+            Ok(it.files.read(preferences::FILE).unwrap_or_default())
+        }
+    }
+
+    pub struct SetPreferences(pub Preferences);
+    impl Request<Service> for SetPreferences {
+        type Reply = ();
+        async fn run(self, it: Arc<Service>) -> Result<(), ServiceError> {
+            it.files.write(preferences::FILE, &self.0)
+        }
+    }
+
+    /// Before the app ends. Takes at most half a second.
+    pub struct Quit;
+    impl Request<Service> for Quit {
+        type Reply = ();
+        async fn run(self, it: Arc<Service>) -> Result<(), ServiceError> {
+            it.vault.lock();
+            if let Some(browsers) = &it.browsers {
+                browsers.locked(LockReason::Quit.name());
+                browsers.stop().await;
+            }
+            Ok(())
         }
     }
 

@@ -180,6 +180,16 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Shows one item, or does so once the list has it.
+    pub fn look_at(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(window, cx, move |this, window, cx| {
+            this.settings = None;
+            this.wanted = Some(id.clone());
+            this.show_wanted(window, cx);
+            this.rest(window, cx);
+        });
+    }
+
     /// Asks what the user can decide about the fingerprint.
     fn load_setup(&mut self, cx: &mut Context<Self>) {
         let setup = self.services.call(GetBiometrics);
@@ -347,6 +357,9 @@ impl Workspace {
 
     /// Goes to the item that was just saved.
     fn show_wanted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_loaded {
+            return;
+        }
         let Some(id) = self.wanted.take() else { return };
         let Some(item) = self.item(&id) else { return };
         if !self.place.has(item) {
@@ -612,7 +625,7 @@ impl Workspace {
     }
 
     /// Puts the focus where the keys for the list work.
-    fn rest(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn rest(&self, window: &mut Window, cx: &mut Context<Self>) {
         // The list may not be there, as in a narrow window.
         let is_list_shown = self.settings.is_none()
             && (!self.is_item_open || window.viewport_size().width >= px(TWO_PANES));

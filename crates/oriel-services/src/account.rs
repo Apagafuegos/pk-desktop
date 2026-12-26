@@ -570,6 +570,19 @@ impl Accounts {
         if self.vault.is_open() {
             return Ok(());
         }
+        let (user_id, user_key) = self.biometrics_answered(id, answer, pin).await?;
+        let user_id = user_id.to_string();
+        let (vault, store) = (self.vault.clone(), self.files.store(&user_id));
+        blocking(move || vault.open(epoch, &user_id, &user_key, &store, false)).await
+    }
+
+    /// The key of the vault, if the system has recognized the user. Counts wrong attempts.
+    pub async fn biometrics_answered(
+        &self,
+        id: Uuid,
+        answer: Result<Zeroizing<Vec<u8>>, BiometricError>,
+        pin: Option<Zeroizing<String>>,
+    ) -> Result<(Uuid, UserKey), ServiceError> {
         if Self::biometric_key(&self.files)? != id {
             return Err(ServiceError::NoBiometrics);
         }
@@ -586,34 +599,37 @@ impl Accounts {
             }
         };
         // Counted before the attempt, so that ending the application does not make it free.
-        let has_pin = key.has_pin;
-        if has_pin {
+        if key.has_pin {
             key.count_failure();
             saved.write(&self.files)?;
         }
         let with = WrappingKey::try_from_slice(&answer).map_err(|_| ServiceError::NoBiometrics)?;
         let key = saved.key.clone().ok_or(ServiceError::NoBiometrics)?;
-        let user_id = key.user_id.to_string();
-        let (vault, store) = (self.vault.clone(), self.files.store(&user_id));
-        blocking(move || {
+        let user_id = key.user_id;
+        let user_key = blocking(move || {
             let pin = pin.as_deref().map(String::as_str);
-            let user_key = key.open(&with, pin)?;
-            vault.open(epoch, &user_id, &user_key, &store, false)
+            key.open(&with, pin)
         })
         .await?;
         if let Some(key) = &mut saved.key {
             key.forgive();
         }
-        saved.write(&self.files)
+        saved.write(&self.files)?;
+        Ok((user_id, user_key))
     }
 
     /// Whether this is the master password of the vault, which is already open.
-    pub async fn confirm(&self, password: &str, item_id: &str) -> Result<(), ServiceError> {
-        let epoch = self.vault.epoch();
+    pub async fn check(&self, password: &str) -> Result<(), ServiceError> {
         if !self.vault.is_open() {
             return Err(ServiceError::VaultLocked);
         }
-        self.open_record(password).await?;
+        self.open_record(password).await.map(|_| ())
+    }
+
+    /// The same, for an item that asks for it.
+    pub async fn confirm(&self, password: &str, item_id: &str) -> Result<(), ServiceError> {
+        let epoch = self.vault.epoch();
+        self.check(password).await?;
         self.vault.confirm(epoch, item_id)
     }
 

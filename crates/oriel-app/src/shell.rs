@@ -1,9 +1,7 @@
-//! The window: shows the door or the vault, and locks when nobody is there.
+//! The window: shows the door or the vault, and asks whether a browser may be unlocked.
 
-use std::time::{Duration, Instant, SystemTime};
-
-use oriel_services::requests::{GetState, Lock, Sync};
-use oriel_services::{AccountState, Event, LockReason};
+use oriel_services::requests::{AllowBrowser, GetState};
+use oriel_services::{AccountState, Asking, Event, LockReason, Proof};
 use oriel_ui::gpui::prelude::*;
 use oriel_ui::gpui::{AnyElement, Context, Entity, SharedString, Window, div};
 use oriel_ui::keymap::{LockVault, bind_keys};
@@ -11,16 +9,12 @@ use oriel_ui::motion::{self, Film};
 use oriel_ui::{Appearance, Typeset, palette, set_appearance, space, typography, u};
 
 use crate::Services;
-use crate::copying::Copying;
+use crate::shared::Shared;
 use crate::texts::{Text, error_text, t};
 use crate::views::door::{Door, Start};
+use crate::views::permit::{Decided, Permit};
 use crate::views::window::{closing, opening};
 use crate::views::workspace::{SignInAgain, Workspace};
-
-const LOCK_AFTER: Duration = Duration::from_secs(15 * 60);
-const TICK: Duration = Duration::from_secs(5);
-/// How often the vault asks the server for changes.
-const SYNC_EVERY: Duration = Duration::from_secs(60);
 
 enum Screen {
     /// For the moment until the services have answered.
@@ -32,12 +26,15 @@ enum Screen {
 
 pub struct Shell {
     services: Option<Services>,
-    copying: Option<Entity<Copying>>,
+    shared: Option<Shared>,
     screen: Screen,
     /// The app was just started, so the user is there.
     is_new: bool,
-    /// When the user last did something here.
-    active_at: Instant,
+    /// The browser that wants to be unlocked, as far as the user can see it here.
+    asking: Option<Asking>,
+    permit: Option<Entity<Permit>>,
+    /// An item to show as soon as the vault is open.
+    wanted: Option<String>,
     /// The window that opens into the vault, or closes over it.
     film: Option<Film>,
 }
@@ -56,15 +53,21 @@ impl Shell {
             Err(problem) => {
                 return Self {
                     services: None,
-                    copying: None,
+                    shared: None,
                     is_new: false,
                     screen: Screen::Broken(problem),
-                    active_at: Instant::now(),
+                    asking: None,
+                    permit: None,
+                    wanted: None,
                     film: None,
                 };
             }
         };
-        let copying = cx.new(|cx| Copying::new(services.clone(), cx));
+        let shared = Shared::of(&services, cx);
+        cx.observe_in(&shared.browsers, window, |this, _, window, cx| {
+            this.look_who_asks(window, cx);
+        })
+        .detach();
         let mut events = services.events();
         cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = events.next().await {
@@ -75,94 +78,112 @@ impl Shell {
             }
         })
         .detach();
-        cx.observe_keystrokes(|this, _, _, _| this.active_at = Instant::now())
+        cx.observe_keystrokes(|this, _, _, cx| this.touch(cx))
             .detach();
         let mut this = Self {
             services: Some(services),
-            copying: Some(copying),
+            shared: Some(shared),
             screen: Screen::Empty,
             is_new: true,
-            active_at: Instant::now(),
+            asking: None,
+            permit: None,
+            wanted: None,
             film: None,
         };
-        this.watch(cx);
         this.show(None, window, cx);
         this
     }
 
-    /// Locks when the user has gone, and after the computer has slept. Asks for changes meanwhile.
-    fn watch(&mut self, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            let mut clock = SystemTime::now();
-            let mut synced = Instant::now();
-            loop {
-                cx.background_executor().timer(TICK).await;
-                let passed = clock.elapsed().unwrap_or(Duration::MAX);
-                clock = SystemTime::now();
-                let is_sync_due = synced.elapsed() >= SYNC_EVERY;
-                let updated = this.update(cx, |this, cx| this.check(passed, is_sync_due, cx));
-                if updated.is_err() {
-                    return;
-                }
-                if is_sync_due {
-                    synced = Instant::now();
-                }
-            }
-        })
-        .detach();
-    }
-
-    /// `passed` is the time since the last check, which is much longer than usual if the computer
-    /// has slept.
-    fn check(&mut self, passed: Duration, is_sync_due: bool, cx: &mut Context<Self>) {
-        if !matches!(self.screen, Screen::Vault(_)) {
-            return;
-        }
-        if passed > TICK * 6 {
-            self.lock(LockReason::System, cx);
-        } else if self.active_at.elapsed() >= LOCK_AFTER {
-            self.lock(LockReason::Idle, cx);
-        } else if is_sync_due {
-            self.sync(cx);
+    fn touch(&self, cx: &mut Context<Self>) {
+        if let Some(shared) = &self.shared {
+            shared.watch.update(cx, |it, _| it.touch());
         }
     }
 
-    #[cfg(test)]
-    fn last_seen_long_ago(&mut self) {
-        self.active_at = self
-            .active_at
-            .checked_sub(LOCK_AFTER)
-            .unwrap_or(self.active_at);
-    }
-
-    fn sync(&self, cx: &mut Context<Self>) {
-        if let Some(services) = &self.services {
-            // The events say what came of it.
-            cx.background_spawn(services.call(Sync)).detach();
-        }
-    }
-
-    fn lock(&mut self, reason: LockReason, cx: &mut Context<Self>) {
-        if let Some(services) = &self.services {
+    fn lock(&mut self, cx: &mut Context<Self>) {
+        if let Some(shared) = &self.shared {
             // Nothing of the vault stays on the screen while the services lock it.
             self.screen = Screen::Empty;
-            cx.background_spawn(services.call(Lock(reason))).detach();
+            shared
+                .watch
+                .update(cx, |it, cx| it.lock(LockReason::User, cx));
             cx.notify();
+        }
+    }
+
+    /// Shows an item, or does so after the user has opened the vault.
+    pub fn look_at(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.screen {
+            Screen::Vault(vault) => vault.update(cx, |it, cx| it.look_at(id, window, cx)),
+            _ => self.wanted = Some(id),
+        }
+    }
+
+    /// The door only says who else will be unlocked. In the vault, the user is asked.
+    fn look_who_asks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(services), Some(shared)) = (&self.services, &self.shared) else {
+            return;
+        };
+        let asking = shared.browsers.read(cx).state.asking.clone();
+        match (&self.screen, asking) {
+            (Screen::Door(door), asking) => {
+                door.update(cx, |it, cx| it.set_asking(asking.clone(), cx));
+                self.asking = asking;
+                self.permit = None;
+            }
+            (Screen::Vault(_), Some(asking)) if self.asking.as_ref() != Some(&asking) => {
+                let services = services.clone();
+                let permit = cx.new(|cx| Permit::new(services, asking.clone(), window, cx));
+                cx.subscribe_in(&permit, window, |this, _, _: &Decided, window, cx| {
+                    this.end_permit(window, cx);
+                })
+                .detach();
+                self.asking = Some(asking);
+                self.permit = Some(permit);
+            }
+            (Screen::Vault(_), Some(_)) => {}
+            (Screen::Vault(_), None) => {
+                self.asking = None;
+                self.end_permit(window, cx);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn end_permit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.permit.take().is_some()
+            && let Screen::Vault(vault) = &self.screen
+        {
+            vault.update(cx, |it, cx| it.rest(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// The user has opened the vault while the door said that this browser comes along.
+    fn let_in(&mut self, cx: &mut Context<Self>) {
+        if let (Screen::Door(_), Some(asking), Some(services)) =
+            (&self.screen, self.asking.take(), &self.services)
+        {
+            let allow = services.call(AllowBrowser {
+                asking: asking.id,
+                proof: Proof::Unlocked,
+                trusts: false,
+            });
+            cx.background_spawn(allow).detach();
         }
     }
 
     fn hear(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             Event::Unlocked => {
-                self.active_at = Instant::now();
+                self.let_in(cx);
                 self.show(None, window, cx);
-                self.sync(cx);
             }
             Event::Locked(_) | Event::SignedOut => {
                 self.screen = Screen::Empty;
-                if let Some(copying) = &self.copying {
-                    copying.update(cx, |it, cx| it.clear(cx)).detach();
-                }
+                self.permit = None;
+                self.asking = None;
                 let why = (event == Event::SignedOut).then(|| t(Text::AccountSignedOut));
                 self.show(why, window, cx);
             }
@@ -176,6 +197,10 @@ impl Shell {
                     vault.update(cx, |it, cx| it.set_online(is_online, cx));
                 }
             }
+            Event::BrowsersChanged
+            | Event::BrowserAsks
+            | Event::Show(_)
+            | Event::PreferencesChanged => {}
         }
         cx.notify();
     }
@@ -202,9 +227,10 @@ impl Shell {
 
     /// Shows what fits the state of the account.
     fn show(&mut self, why: Option<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(services), Some(copying)) = (self.services.clone(), self.copying.clone()) else {
+        let (Some(services), Some(shared)) = (self.services.clone(), self.shared.clone()) else {
             return;
         };
+        let copying = shared.copying;
         let state = services.call(GetState);
         cx.spawn_in(window, async move |this, cx| {
             let state = state.await;
@@ -218,9 +244,12 @@ impl Shell {
                             this.sign_in_again(window, cx);
                         })
                         .detach();
+                        if let Some(id) = this.wanted.take() {
+                            vault.update(cx, |it, cx| it.look_at(id, window, cx));
+                        }
                         this.screen = Screen::Vault(vault);
                         this.film = Some(Film::new(motion::OPEN));
-                        return cx.notify();
+                        return this.look_who_asks(window, cx);
                     }
                     Ok(AccountState::Locked {
                         email,
@@ -243,7 +272,7 @@ impl Shell {
                 this.film = this.film.take().map(|_| Film::new(motion::CLOSE));
                 let door = cx.new(|cx| Door::new(services, start, why, window, cx));
                 this.screen = Screen::Door(door);
-                cx.notify();
+                this.look_who_asks(window, cx);
             });
         })
         .detach();
@@ -274,18 +303,20 @@ impl Render for Shell {
         };
         div()
             .id("shell")
+            .relative()
             .size_full()
             .typeset(&typography::BODY)
             .bg(it.surface_base)
             .text_color(it.text_default)
-            .on_mouse_move(cx.listener(|this, _, _, _| this.active_at = Instant::now()))
-            .on_scroll(cx.listener(|this, _, _, _| this.active_at = Instant::now()))
+            .on_mouse_move(cx.listener(|this, _, _, cx| this.touch(cx)))
+            .on_scroll(cx.listener(|this, _, _, cx| this.touch(cx)))
             .on_action(cx.listener(|this, _: &LockVault, _, cx| {
                 if matches!(this.screen, Screen::Vault(_)) {
-                    this.lock(LockReason::User, cx);
+                    this.lock(cx);
                 }
             }))
             .child(screen)
+            .children(self.permit.clone())
     }
 }
 

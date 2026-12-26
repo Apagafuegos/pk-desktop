@@ -3,22 +3,22 @@
 use std::time::Duration;
 
 use oriel_services::requests::{
-    CancelBiometrics, CancelSignIn, Register, SecondFactor, SignIn, Unlock, UnlockWithBiometrics,
-    seconds_until,
+    CancelBiometrics, CancelSignIn, RefuseBrowser, Register, SecondFactor, SignIn, Unlock,
+    UnlockWithBiometrics, seconds_until,
 };
-use oriel_services::{Method, Secret, ServiceError, Shortcut, SignInStep};
+use oriel_services::{Asking, Method, Secret, ServiceError, Shortcut, SignInStep};
 use oriel_ui::gpui::prelude::*;
 use oriel_ui::gpui::{
     AnyElement, Context, Entity, Focusable, Role, SharedString, Subscription, Window, div, px,
 };
 use oriel_ui::{
-    Button, ButtonKind, InputEvent, InputState, Moves, TextField, Typeset, mark, masked_input,
-    motion, notice, palette, space, text_input, typography, u,
+    Button, ButtonKind, IconButton, InputEvent, InputState, Moves, TextField, Typeset, mark,
+    masked_input, motion, notice, palette, radius, space, text_input, typography, u,
 };
 
 use super::eye;
 use crate::Services;
-use crate::texts::{Message, Text, error_text, m, seconds, t};
+use crate::texts::{Message, Text, error_text, m, named, seconds, t};
 
 /// From here on there is room for the side with the logo.
 pub const WIDE: f32 = 820.0;
@@ -51,6 +51,8 @@ pub struct Door {
     shortcut: Shortcut,
     /// The system asks for the fingerprint. The password works meanwhile.
     is_asking: bool,
+    /// A browser that is unlocked together with the vault.
+    asking: Option<Asking>,
     error: Option<SharedString>,
     /// How often something was wrong.
     refusals: usize,
@@ -95,6 +97,7 @@ impl Door {
             is_busy: false,
             shortcut: Shortcut::Off,
             is_asking: false,
+            asking: None,
             error,
             refusals: 0,
             retry_at: None,
@@ -133,6 +136,49 @@ impl Door {
             this.touch(window, cx);
         }
         this
+    }
+
+    pub fn set_asking(&mut self, asking: Option<Asking>, cx: &mut Context<Self>) {
+        self.asking = asking;
+        cx.notify();
+    }
+
+    /// Who else is unlocked, and a way to say no.
+    fn companion(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let asking = self.asking.as_ref()?;
+        if !matches!(self.step, Step::Unlock | Step::Pin) {
+            return None;
+        }
+        let it = palette(cx);
+        let id = asking.id.clone();
+        let line = div()
+            .flex()
+            .items_center()
+            .gap(u(space::X2))
+            .pl(u(space::X3))
+            .pr(u(space::X1))
+            .py(u(space::X1))
+            .rounded(u(radius::MD))
+            .bg(it.surface_subtle)
+            .typeset(&typography::LABEL)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(named(Text::AskToo, &asking.browser)),
+            )
+            .child(
+                IconButton::new(
+                    "refuse",
+                    "action.close",
+                    named(Text::AskNotThis, &asking.browser),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let refusal = this.services.call(RefuseBrowser(id.clone()));
+                    cx.background_spawn(refusal).detach();
+                })),
+            );
+        Some(line.into_any_element())
     }
 
     fn fields(&self) -> [&Entity<InputState>; 5] {
@@ -600,6 +646,7 @@ impl Render for Door {
                         this.child(div().text_color(it.text_muted).truncate().child(email))
                     }),
             )
+            .children(self.companion(cx))
             .child(motion::shaken(fields, self.refusals))
             .children(paused)
             .children(error.map(|it| notice("error", it, cx)))

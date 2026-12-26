@@ -13,6 +13,8 @@ repository = "https://github.com/Apagafuegos/oriel-desktop"
 publish = false
 
 [workspace.dependencies]
+oriel-bridge = { path = "crates/oriel-bridge", version = "0.1.0" }
+oriel-endpoint = { path = "crates/oriel-endpoint", version = "0.1.0" }
 oriel-platform = { path = "crates/oriel-platform", version = "0.1.0" }
 oriel-services = { path = "crates/oriel-services", version = "0.1.0" }
 oriel-ui = { path = "crates/oriel-ui", version = "0.1.0" }
@@ -20,6 +22,7 @@ oriel-ui = { path = "crates/oriel-ui", version = "0.1.0" }
 # Other Oriel repositories, always by release.
 oriel-client = { git = "https://github.com/Apagafuegos/oriel-core", tag = "v0.6.0" }
 oriel-crypto = { git = "https://github.com/Apagafuegos/oriel-core", tag = "v0.6.0" }
+oriel-ipc-proto = { git = "https://github.com/Apagafuegos/oriel-core", tag = "v0.6.0" }
 oriel-domain = { git = "https://github.com/Apagafuegos/oriel-core", tag = "v0.6.0" }
 oriel-theme = { git = "https://github.com/Apagafuegos/oriel-design", tag = "v1.0.0" }
 
@@ -28,9 +31,13 @@ gpui = "=0.3.0"
 gpui-component = "=1.0.0"
 gpui_platform = { version = "=0.3.0", default-features = false }
 
+# The version and the runtime that gpui and oo7 have.
+ashpd = { version = "=0.14.3", default-features = false, features = ["async-io", "global_shortcuts"] }
 arboard = { version = "=3.6.1", default-features = false, features = ["wayland-data-control"] }
 base64 = "0.22.1"
 dirs = "6.0.0"
+futures-util = { version = "0.3.32", default-features = false, features = ["std"] }
+global-hotkey = "=0.11.0"
 nucleo = "0.5.0"
 # With the same runtime as in gpui, because zbus has only one.
 oo7 = { version = "=0.7.3", default-features = false, features = ["async-std", "native_crypto"] }
@@ -39,11 +46,13 @@ rustix = { version = "1.1.7", features = ["process"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
 sha2 = "0.11.3"
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 tempfile = "3.24.0"
 thiserror = "2.0.21"
-tokio = { version = "1.49.0", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1.49.0", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 url = "2.5.9"
 uuid = { version = "1.20.0", features = ["serde", "v4"] }
+windows-registry = "0.101.0"
 zbus = "=6.8.0"
 zeroize = { version = "1.9.2", features = ["derive"] }
 

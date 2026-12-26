@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 arboard.workspace = true
 dirs.workspace = true
+global-hotkey.workspace = true
 thiserror.workspace = true
 
 zeroize.workspace = true
@@ -19,6 +20,8 @@ zeroize.workspace = true
 rustix.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ashpd.workspace = true
+futures-util.workspace = true
 oo7.workspace = true
 zbus.workspace = true
 

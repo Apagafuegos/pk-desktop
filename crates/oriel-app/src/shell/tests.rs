@@ -90,7 +90,8 @@ fn from_a_new_account_to_a_locked_vault() {
         });
         other.put_item(&id(), 0, &item);
     }
-    shell.update(cx, |it, cx| it.sync(cx));
+    let watch = shell.read_with(cx, |it, _| it.shared.clone().unwrap().watch);
+    watch.update(cx, |it, cx| it.sync(cx));
     let names = |cx: &VisualTestContext| {
         let vault = vault(&shell, cx);
         vault.map_or_else(Vec::new, |it| it.read_with(cx, |it, _| it.shown()))
@@ -184,7 +185,7 @@ fn from_a_new_account_to_a_locked_vault() {
     wait(cx, |cx| vault(&shell, cx).is_some());
 
     // Also when the user has gone.
-    shell.update(cx, |it, cx| {
+    watch.update(cx, |it, cx| {
         it.last_seen_long_ago();
         it.check(Duration::ZERO, false, cx);
     });

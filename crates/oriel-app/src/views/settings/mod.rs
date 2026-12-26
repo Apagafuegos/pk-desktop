@@ -1,4 +1,7 @@
-//! Whose vault it is, and what the user can decide. For now, how the vault opens.
+//! Whose vault it is, and what the user can decide.
+
+mod browsers;
+mod quick;
 
 use oriel_services::requests::{GetState, TurnOffBiometrics, TurnOnBiometrics};
 use oriel_services::{
@@ -14,9 +17,12 @@ use oriel_ui::{
     palette, radius, space, typography, u,
 };
 
+use self::browsers::BrowsersCard;
+use self::quick::QuickCard;
 use super::eye;
 use crate::Services;
 use crate::texts::{Message, Text, count, error_text, m, t};
+use crate::windows::windows;
 
 const WIDTH: f32 = 440.0;
 
@@ -35,6 +41,9 @@ pub struct Settings {
     is_shown: bool,
     is_busy: bool,
     error: Option<SharedString>,
+    browsers: Entity<BrowsersCard>,
+    /// Not without windows, as in a test.
+    quick: Option<Entity<QuickCard>>,
     _enter: Vec<Subscription>,
 }
 
@@ -45,7 +54,12 @@ impl Settings {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let browsers = cx.new(|cx| BrowsersCard::new(services.clone(), cx));
+        let quick = windows(cx);
+        let quick = quick.map(|it| cx.new(|cx| QuickCard::new(&services, it, cx)));
         let mut this = Self {
+            browsers,
+            quick,
             services,
             setup,
             account: None,
@@ -284,6 +298,37 @@ impl Settings {
     }
 }
 
+/// What a card is about, and how it stands with it.
+fn heading(
+    id: &'static str,
+    image: &'static str,
+    title: SharedString,
+    state: Option<SharedString>,
+    cx: &App,
+) -> Div {
+    let color = palette(cx).text_muted;
+    div()
+        .flex()
+        .items_center()
+        .gap(u(space::X3))
+        .child(icon(image, color))
+        .child(
+            div()
+                .id(id)
+                .role(Role::Heading)
+                .typeset(&typography::TITLE)
+                .flex_1()
+                .min_w_0()
+                .child(title),
+        )
+        .children(state.map(|state| {
+            div()
+                .typeset(&typography::LABEL)
+                .text_color(color)
+                .child(state)
+        }))
+}
+
 fn card(cx: &App) -> Div {
     let it = palette(cx);
     div()
@@ -301,7 +346,6 @@ fn card(cx: &App) -> Div {
 
 impl Render for Settings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let it = palette(cx);
         let state = match self.setup.shortcut {
             Shortcut::Off => Some(t(Text::BiometricsOff)),
             Shortcut::On { has_pin: true } => Some(t(Text::BiometricsOnPin)),
@@ -312,28 +356,13 @@ impl Render for Settings {
             Shortcut::On { has_pin: false } | Shortcut::Paused => None,
         };
         let section = card(cx)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(u(space::X3))
-                    .child(icon("action.biometricFingerprint", it.text_muted))
-                    .child(
-                        div()
-                            .id("fingerprint")
-                            .role(Role::Heading)
-                            .typeset(&typography::TITLE)
-                            .flex_1()
-                            .min_w_0()
-                            .child(t(Text::BiometricsAction)),
-                    )
-                    .children(state.map(|state| {
-                        div()
-                            .typeset(&typography::LABEL)
-                            .text_color(it.text_muted)
-                            .child(state)
-                    })),
-            )
+            .child(heading(
+                "fingerprint",
+                "action.biometricFingerprint",
+                t(Text::BiometricsAction),
+                state,
+                cx,
+            ))
             .children(self.body(cx));
         div()
             .id("settings")
@@ -352,5 +381,7 @@ impl Render for Settings {
             )
             .children(self.account(cx))
             .when(self.has_fingerprint(), |this| this.child(section))
+            .child(self.browsers.clone())
+            .children(self.quick.clone())
     }
 }

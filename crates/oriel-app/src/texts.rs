@@ -37,10 +37,18 @@ texts! {
     AccountWorking = "account.working",
     AppFailed = "app.failed",
     AppFolder = "app.folder",
+    AppKeepRunning = "app.keepRunning",
+    AppOpenWith = "app.openWith",
     AppRunning = "app.running",
     AppSettings = "app.settings",
+    AppStillRunning = "app.stillRunning",
     AppTryAgain = "app.tryAgain",
     AppUnlocking = "app.unlocking",
+    AskNotThis = "ask.notThis",
+    AskRefuse = "ask.refuse",
+    AskTitle = "ask.title",
+    AskToo = "ask.too",
+    AskTrust = "ask.trust",
     BiometricsAction = "biometrics.action",
     BiometricsAgain = "biometrics.again",
     BiometricsNoKeyring = "biometrics.noKeyring",
@@ -62,6 +70,22 @@ texts! {
     BiometricsWaiting = "biometrics.waiting",
     BiometricsWeak = "biometrics.weak",
     BiometricsWrongPin = "biometrics.wrongPin",
+    BrowsersBoxed = "browsers.boxed",
+    BrowsersCompare = "browsers.compare",
+    BrowsersConnect = "browsers.connect",
+    BrowsersConnected = "browsers.connected",
+    BrowsersDifferent = "browsers.different",
+    BrowsersExpired = "browsers.expired",
+    BrowsersFailed = "browsers.failed",
+    BrowsersLastUsed = "browsers.lastUsed",
+    BrowsersOther = "browsers.other",
+    BrowsersProblem = "browsers.problem",
+    BrowsersReinstall = "browsers.reinstall",
+    BrowsersRemove = "browsers.remove",
+    BrowsersSame = "browsers.same",
+    BrowsersTitle = "browsers.title",
+    BrowsersTrust = "browsers.trust",
+    BrowsersWaiting = "browsers.waiting",
     CopyKey = "copy.key",
     CopyNumber = "copy.number",
     CopyPassword = "copy.password",
@@ -97,8 +121,12 @@ texts! {
     GeneratorUppercase = "generator.uppercase",
     GeneratorUse = "generator.use",
     GeneratorWords = "generator.words",
+    HotkeyChange = "hotkey.change",
+    HotkeyCommand = "hotkey.command",
+    HotkeyPress = "hotkey.press",
+    HotkeyTaken = "hotkey.taken",
+    HotkeyWeak = "hotkey.weak",
     ItemBack = "item.back",
-    ItemToTrash = "item.toTrash",
     ItemDeleteConfirm = "item.deleteConfirm",
     ItemEdit = "item.edit",
     ItemNew = "item.new",
@@ -106,6 +134,11 @@ texts! {
     ItemOpen = "item.open",
     ItemProtected = "item.protected",
     ItemRestore = "item.restore",
+    ItemToTrash = "item.toTrash",
+    LauncherFill = "launcher.fill",
+    LauncherOpenCopy = "launcher.openCopy",
+    LauncherOpened = "launcher.opened",
+    LauncherShow = "launcher.show",
     ListNone = "list.none",
     ListUnreadable = "list.unreadable",
     NavAll = "nav.all",
@@ -119,6 +152,7 @@ texts! {
     NavSshKey = "nav.ssh_key",
     NavTags = "nav.tags",
     NavTrash = "nav.trash",
+    QuickSearch = "quick.search",
     SearchEmpty = "search.empty",
     SearchLabel = "search.label",
     SearchNone = "search.none",
@@ -192,6 +226,22 @@ pub fn named(text: Text, name: &str) -> SharedString {
     t(text).replace("{name}", name).into()
 }
 
+/// A day, from seconds since 1970.
+pub fn date(seconds: i64) -> String {
+    // Howard Hinnant's `civil_from_days`.
+    let days = seconds.div_euclid(86_400) + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month + 2) / 5 + 1;
+    let month = if month < 10 { month + 3 } else { month - 9 };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!("{year}-{month:02}-{day:02}")
+}
+
 /// A text with one number in it.
 pub fn count(text: Text, count: usize) -> SharedString {
     t(text).replace("{count}", &count.to_string()).into()
@@ -263,6 +313,13 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+
+    #[test]
+    fn dates_are_right() {
+        assert_eq!(date(0), "1970-01-01");
+        assert_eq!(date(951_782_400), "2000-02-29");
+        assert_eq!(date(1_798_243_200), "2026-12-26");
+    }
 
     #[test]
     fn every_language_says_everything() {

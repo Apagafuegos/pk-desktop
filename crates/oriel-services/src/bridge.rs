@@ -34,6 +34,11 @@ impl<E: Clone> Events<E> {
     pub fn emit(&self, event: E) {
         let _ = self.0.send(event);
     }
+
+    /// For the service itself.
+    pub fn stream(&self) -> EventStream<E> {
+        EventStream(self.0.subscribe())
+    }
 }
 
 /// Owns the threads. Dropping it stops them.
@@ -132,6 +137,11 @@ impl<S: Send + Sync + 'static, E: Clone + Send + 'static> ServiceHandle<S, E> {
     /// Waits for the answer on this thread. Only for the end of the application.
     pub fn call_blocking<Q: Request<S>>(&self, request: Q) -> Result<Q::Reply, ServiceError> {
         self.runtime.block_on(request.run(self.service.clone()))
+    }
+
+    /// Tells everybody who listens. For what happens outside of the services.
+    pub fn emit(&self, event: E) {
+        let _ = self.events.send(event);
     }
 
     #[must_use]
